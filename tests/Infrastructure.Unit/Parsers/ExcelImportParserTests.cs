@@ -3,11 +3,6 @@ using FluentAssertions;
 using BusinessLogic.Interfaces;
 using Infrastructure.Parsers;
 using Infrastructure.Unit.Contracts;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 
 namespace Infrastructure.Unit.Parsers
 {

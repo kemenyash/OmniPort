@@ -365,3 +365,4 @@ FodyWeavers.xsd
 /src/Web/omniport.db-shm
 /src/Web/omniport.db-wal
 /src/Web/wwwroot/exports/
+node_modules/

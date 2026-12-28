@@ -23,13 +23,13 @@ namespace Infrastructure.Parsers
             {
                 try
                 {
-                    JArray jsonArray = JArray.Parse(text);
+                    var jsonArray = ReadJson<JArray>(text);
                     List<IDictionary<string, object?>> rows = new List<IDictionary<string, object?>>(jsonArray.Count);
                     foreach (JToken token in jsonArray)
                     {
                         if (token is JObject jsonObject)
                         {
-                            rows.Add(jsonObject.ToObject<Dictionary<string, object?>>()!);
+                            rows.Add(ToRecord(jsonObject));
                         }
                     }
                     return rows;
@@ -44,10 +44,10 @@ namespace Infrastructure.Parsers
             {
                 try
                 {
-                    JObject jsonObject = JObject.Parse(text);
+                    var jsonObject = ReadJson<JObject>(text);
                     return new[]
                     {
-                        jsonObject.ToObject<Dictionary<string, object?>>()!
+                        ToRecord(jsonObject)
                     };
                 }
                 catch (JsonException)
@@ -65,8 +65,8 @@ namespace Infrastructure.Parsers
 
                 try
                 {
-                    JObject jsonObject = JObject.Parse(trimedLine);
-                    list.Add(jsonObject.ToObject<Dictionary<string, object?>>()!);
+                    var jsonObject = ReadJson<JObject>(trimedLine);
+                    list.Add(ToRecord(jsonObject));
                 }
                 catch (JsonException)
                 {
@@ -75,5 +75,24 @@ namespace Infrastructure.Parsers
 
             return list;
         }
+
+        private static T ReadJson<T>(string text) where T : JToken
+        {
+            using var reader = new JsonTextReader(new StringReader(text)) { DateParseHandling = DateParseHandling.None };
+            return JToken.ReadFrom(reader) is T value && !reader.Read()
+                ? value : throw new JsonReaderException("Unexpected JSON input.");
+        }
+
+        private static Dictionary<string, object?> ToRecord(JObject value) =>
+            value.Properties().ToDictionary(property => property.Name, property => ToValue(property.Value),
+                StringComparer.Ordinal);
+
+        private static object? ToValue(JToken value) => value switch
+        {
+            JObject record => ToRecord(record),
+            JArray array => array.Select(ToValue).ToList(),
+            JValue scalar => scalar.Value,
+            _ => null
+        };
     }
 }

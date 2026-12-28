@@ -4,7 +4,7 @@ namespace BusinessLogic.Models
 {
     public class TemplateField
     {
-        public string Name { get; set; } = string.Empty;
+        public required string Name { get; set; }
         public FieldDataType Type { get; set; }
 
         public FieldDataType? ItemType { get; set; }

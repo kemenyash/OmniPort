@@ -5,7 +5,6 @@ using BusinessLogic.Interfaces;
 using Newtonsoft.Json.Linq;
 using Presentation.Models;
 using System.Globalization;
-using System.Net;
 
 namespace Presentation.Services
 {
@@ -15,13 +14,16 @@ namespace Presentation.Services
 
         private readonly IImportParserFactory importParserFactory;
         private readonly IOptionsMonitor<UploadLimits> uploadLimitsMonitor;
+        private readonly IRemoteSourceClient remoteSourceClient;
 
         public TemplateSchemaInferenceService(
             IImportParserFactory importParserFactory,
-            IOptionsMonitor<UploadLimits> uploadLimitsMonitor)
+            IOptionsMonitor<UploadLimits> uploadLimitsMonitor,
+            IRemoteSourceClient remoteSourceClient)
         {
             this.importParserFactory = importParserFactory;
             this.uploadLimitsMonitor = uploadLimitsMonitor;
+            this.remoteSourceClient = remoteSourceClient;
         }
 
         public async Task<List<TemplateFieldRow>> InferFromUpload(IBrowserFile file, SourceType sourceType)
@@ -43,23 +45,13 @@ namespace Presentation.Services
             var uploadLimits = uploadLimitsMonitor.CurrentValue;
             var maxAllowedBytes = uploadLimits.GetMaxFor(sourceType);
 
-            using var socketsHttpHandler = new SocketsHttpHandler
-            {
-                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
-                AllowAutoRedirect = true,
-                MaxAutomaticRedirections = 10
-            };
-
-            using var httpClient = new HttpClient(socketsHttpHandler, disposeHandler: true);
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.UserAgent.ParseAdd("OmniPort/1.0");
-            request.Headers.Accept.ParseAdd("*/*");
-
-            using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromMinutes(2));
+            using var response = await remoteSourceClient.OpenAsync(new Uri(url), deadline.Token);
             response.EnsureSuccessStatusCode();
 
-            await using var responseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            await using var cappedStream = await CopyToCapped(responseStream, maxAllowedBytes, cancellationToken);
+            await using var responseStream = await response.Content.ReadAsStreamAsync(deadline.Token);
+            await using var cappedStream = await CopyToCapped(responseStream, maxAllowedBytes, deadline.Token);
 
             cappedStream.Position = 0;
             return await InferFromStream(cappedStream, sourceType);

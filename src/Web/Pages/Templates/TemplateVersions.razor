@@ -1,0 +1,183 @@
+@page "/templates/{TemplateId:int}/versions"
+@using Microsoft.AspNetCore.Authorization
+@attribute [Authorize]
+@using BusinessLogic.Interfaces
+@using BusinessLogic.Records
+@inject IAppLocalizer L
+@inject IServiceScopeFactory Scopes
+@inject IAppSyncContext SyncContext
+@inject NavigationManager Navigation
+
+<h1 class="mono-title">@L["ManageTemplateVersions"]</h1>
+@if (error is not null)
+{
+    <WorkspaceNotice IsError="true">@L[error]</WorkspaceNotice>
+}
+@if (template is not null)
+{
+    <h2 class="text-lg font-medium">@template.Name</h2>
+    <p class="mt-2 text-sm">@L["PinnedVersionHelp"]</p>
+    <div class="mt-4 flex flex-wrap items-end gap-2">
+        <label class="grid gap-1 text-sm">
+            @L["DuplicateName"]
+            <input class="mono-button" id="duplicate-name" @bind="duplicateName" @bind:event="oninput" />
+        </label>
+        <button type="button" class="mono-button" disabled="@(busy || string.IsNullOrWhiteSpace(duplicateName))"
+                @onclick="Duplicate">@L["DuplicateTemplate"]</button>
+    </div>
+    <ul class="mt-4 space-y-2" aria-label="@L["ManageTemplateVersions"]">
+        @foreach (var version in versions)
+        {
+            <li class="flex flex-wrap items-center gap-3">
+                <button type="button" class="mono-button" disabled="@busy" @onclick="() => SelectVersion(version.Id)">
+                    @L["TemplateVersion"] @version.Number
+                </button>
+                <time datetime="@version.CreatedAtUtc.ToString("O")">
+                    @version.CreatedAtUtc.ToLocalTime().ToString("g", System.Globalization.CultureInfo.GetCultureInfo(L.Culture))
+                </time>
+                <span>@L["PinnedAutomations"] @version.ActiveWatches</span>
+            </li>
+        }
+    </ul>
+    @if (selected is not null)
+    {
+        <ul class="mt-4 space-y-1">
+            @foreach (var mapping in selected.Profile.Mappings)
+            {
+                <li class="break-all">@mapping.SourceField → @mapping.TargetField</li>
+            }
+        </ul>
+    }
+    @if (target is not null && source is not null)
+    {
+        <h2 class="mt-5 font-medium">@L["PublishVersion"]</h2>
+        <div class="mt-2 grid gap-2">
+            @foreach (var row in edits)
+            {
+                <label class="flex flex-wrap items-center gap-2">
+                    <span class="min-w-40">@row.Target</span>
+                    <select class="mono-button" @bind="row.Source" disabled="@busy">
+                        <option value="">@L["SkipMappingField"]</option>
+                        @foreach (var field in sourceFields)
+                        {
+                            <option value="@field">@field</option>
+                        }
+                    </select>
+                </label>
+            }
+        </div>
+        <button type="button" class="mono-button mono-primary mt-3" disabled="@(busy || edits.All(row => string.IsNullOrEmpty(row.Source)))"
+                @onclick="Publish">@L["PublishVersion"]</button>
+    }
+}
+
+@code {
+    [Parameter] public int TemplateId { get; set; }
+    private MappingTemplateDto? template;
+    private BasicTemplateDto? source;
+    private BasicTemplateDto? target;
+    private IReadOnlyList<MappingVersionSummary> versions = [];
+    private ImportProfileForJoinResultDto? selected;
+    private string[] sourceFields = [];
+    private List<EditableMapping> edits = [];
+    private string duplicateName = "";
+    private string? error;
+    private bool busy;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        error = null;
+        selected = null;
+        try
+        {
+            using var scope = Scopes.CreateScope();
+            var manager = scope.ServiceProvider.GetRequiredService<ITemplateManager>();
+            template = await manager.GetMappingTemplate(TemplateId);
+            if (template is null)
+            {
+                error = "TemplateActionFailed";
+                return;
+            }
+            var rules = await scope.ServiceProvider.GetRequiredService<ITransformationManager>().GetImportProfileForJoin(TemplateId);
+            source = await manager.GetBasicTemplate(template.SourceTemplateId);
+            target = await manager.GetBasicTemplate(template.TargetTemplateId);
+            sourceFields = Paths(source?.Fields ?? []).ToArray();
+            edits = (rules.Profile.Template?.Fields ?? []).Select(field => new EditableMapping
+            {
+                Target = field.Name,
+                Source = rules.Profile.Mappings.FirstOrDefault(mapping => mapping.TargetField == field.Name)?.SourceField
+            }).ToList();
+            duplicateName = "";
+            await LoadVersions();
+        }
+        catch (Exception) { error = "TemplateActionFailed"; }
+    }
+
+    private static IEnumerable<string> Paths(IEnumerable<TemplateFieldDto> fields, string prefix = "")
+    {
+        foreach (var field in fields)
+        {
+            var path = prefix + field.Name;
+            if (field.Type == BusinessLogic.Enums.FieldDataType.Object)
+            {
+                foreach (var child in Paths(field.Children, path + ".")) yield return child;
+            }
+            else yield return path;
+        }
+    }
+
+    private async Task LoadVersions()
+    {
+        using var scope = Scopes.CreateScope();
+        versions = await scope.ServiceProvider.GetRequiredService<IMappingVersions>().ListAsync(TemplateId);
+    }
+
+    private Task SelectVersion(int id) => Perform(async manager =>
+    {
+        using var scope = Scopes.CreateScope();
+        selected = await scope.ServiceProvider.GetRequiredService<IMappingVersions>().ReadAsync(id);
+    });
+
+    private Task Duplicate() => Perform(async manager =>
+    {
+        var id = await manager.DuplicateMappingTemplate(TemplateId, duplicateName.Trim());
+        await SyncContext.RefreshAll();
+        Navigation.NavigateTo($"/templates/{id}/versions");
+    });
+
+    private Task Publish() => Perform(async manager =>
+    {
+        if (template is null) return;
+        var entries = edits.Where(row => !string.IsNullOrEmpty(row.Source))
+            .Select(row => new MappingEntryDto(row.Target, row.Source)).ToArray();
+        if (entries.Length == 0) return;
+        if (!await manager.UpdateMappingTemplate(new(TemplateId, template.Name, template.SourceTemplateId,
+                template.TargetTemplateId, entries)))
+        {
+            error = "TemplateActionFailed";
+            return;
+        }
+        await SyncContext.RefreshAll();
+        await LoadVersions();
+    });
+
+    private async Task Perform(Func<ITemplateManager, Task> action)
+    {
+        if (busy) return;
+        busy = true;
+        error = null;
+        try
+        {
+            using var scope = Scopes.CreateScope();
+            await action(scope.ServiceProvider.GetRequiredService<ITemplateManager>());
+        }
+        catch (Exception) { error = "TemplateActionFailed"; }
+        finally { busy = false; }
+    }
+
+    private sealed class EditableMapping
+    {
+        public required string Target { get; init; }
+        public string? Source { get; set; }
+    }
+}

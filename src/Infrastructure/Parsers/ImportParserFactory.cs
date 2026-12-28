@@ -5,6 +5,9 @@ namespace Infrastructure.Parsers
 {
     public sealed class ImportParserFactory : IImportParserFactory
     {
+        public IImportParser CreateSample(SourceType sourceType) => sourceType == SourceType.XML
+            ? new XmlImportParser("record", retainStructure: true) : Create(sourceType);
+
         public IImportParser Create(SourceType sourceType)
         {
             switch (sourceType)

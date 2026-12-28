@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Infrastructure;
 using Infrastructure.Auth;
+using BusinessLogic.Interfaces;
 
 namespace Web.Bootstrap
 {
@@ -16,6 +17,7 @@ namespace Web.Bootstrap
             var db = scope.ServiceProvider.GetRequiredService<OmniPortDataContext>();
             logger.LogInformation("Applying migrations for {DbContext}", nameof(OmniPortDataContext));
             await db.Database.MigrateAsync();
+            await scope.ServiceProvider.GetRequiredService<IMappingVersions>().PinExistingAsync();
 
             var identityDb = scope.ServiceProvider.GetRequiredService<AppIdentityDbContext>();
             logger.LogInformation("Applying migrations for {DbContext}", nameof(AppIdentityDbContext));

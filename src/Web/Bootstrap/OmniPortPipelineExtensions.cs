@@ -1,5 +1,3 @@
-using Web.Telemetry;
-
 namespace Web.Bootstrap
 {
     public static class OmniPortPipelineExtensions

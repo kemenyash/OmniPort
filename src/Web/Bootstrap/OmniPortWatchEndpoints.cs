@@ -36,10 +36,7 @@ namespace Web.Bootstrap
                 return Results.NotFound();
             }
 
-            logger.LogInformation(
-                "Redirecting watched URL {WatchedUrlId} to latest output {OutputLink}",
-                watchedUrlId,
-                latestConversion.OutputLink);
+            logger.LogInformation("Redirecting watched source {WatchedUrlId} to its latest output", watchedUrlId);
             return Results.Redirect(latestConversion.OutputLink);
         }
     }

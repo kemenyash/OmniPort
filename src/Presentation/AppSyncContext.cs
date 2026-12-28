@@ -16,16 +16,31 @@ namespace Presentation
         private List<TemplateSummaryDto> templates = new();
         private List<BasicTemplateDto> basicTemplatesFull = new();
         private List<JoinedTemplateSummaryDto> joinedTemplates = new();
-        private List<FileConversionHistoryDto> fileConversionsHistory = new();
         private List<UrlConversionHistoryDto> urlConvertsionsHistory = new();
         private List<WatchedUrlDto> watchedUrls = new();
 
         public IReadOnlyList<TemplateSummaryDto> Templates => templates;
         public IReadOnlyList<BasicTemplateDto> BasicTemplatesFull => basicTemplatesFull;
         public IReadOnlyList<JoinedTemplateSummaryDto> JoinedTemplates => joinedTemplates;
-        public IReadOnlyList<FileConversionHistoryDto> FileConversions => fileConversionsHistory;
         public IReadOnlyList<UrlConversionHistoryDto> UrlConversions => urlConvertsionsHistory;
         public IReadOnlyList<WatchedUrlDto> WatchedUrls => watchedUrls;
+
+        public async Task RefreshWatchedUrls(CancellationToken ct = default)
+        {
+            await gate.WaitAsync(ct);
+            try
+            {
+                using var scope = serviceProvider.CreateScope();
+                var manager = scope.ServiceProvider.GetRequiredService<ITemplateManager>();
+                watchedUrls = (await manager.GetWatchedUrls()).ToList();
+            }
+            finally
+            {
+                gate.Release();
+            }
+
+            Changed?.Invoke();
+        }
 
         public AppSyncContext(
             IServiceProvider serviceProvider,
@@ -58,7 +73,6 @@ namespace Presentation
                 }
 
                 joinedTemplates = (await templateManager.GetJoinedTemplates()).ToList() ?? new List<JoinedTemplateSummaryDto>();
-                fileConversionsHistory = (await templateManager.GetFileConversionHistory()).OrderByDescending(x => x.ConvertedAt).ToList() ?? new List<FileConversionHistoryDto>();
                 urlConvertsionsHistory = (await templateManager.GetUrlConversionHistory()).OrderByDescending(x => x.ConvertedAt).ToList() ?? new List<UrlConversionHistoryDto>();
                 watchedUrls = (await templateManager.GetWatchedUrls()).ToList();
                 logger.LogInformation(
@@ -157,7 +171,6 @@ namespace Presentation
                 templates = (await templateManager.GetBasicTemplatesSummary()).ToList();
 
                 joinedTemplates = (await templateManager.GetJoinedTemplates()).ToList();
-                fileConversionsHistory = (await templateManager.GetFileConversionHistory()).OrderByDescending(x => x.ConvertedAt).ToList();
                 urlConvertsionsHistory = (await templateManager.GetUrlConversionHistory()).OrderByDescending(x => x.ConvertedAt).ToList();
                 logger.LogInformation("Application sync context deleted basic template {TemplateId}", id);
             }
@@ -218,7 +231,6 @@ namespace Presentation
                 using IServiceScope scope = serviceProvider.CreateScope();
                 ITemplateManager templateManager = scope.ServiceProvider.GetRequiredService<ITemplateManager>();
                 await templateManager.AddFileConversion(fileConversionHistory);
-                fileConversionsHistory = (await templateManager.GetFileConversionHistory()).OrderByDescending(x => x.ConvertedAt).ToList();
                 logger.LogInformation("Application sync context added file conversion for {FileName}", fileConversionHistory.FileName);
             }
             finally
@@ -238,7 +250,7 @@ namespace Presentation
                 ITemplateManager tm = scope.ServiceProvider.GetRequiredService<ITemplateManager>();
                 await tm.AddUrlConversion(urlConversionHistory);
                 urlConvertsionsHistory = (await tm.GetUrlConversionHistory()).OrderByDescending(x => x.ConvertedAt).ToList();
-                logger.LogInformation("Application sync context added URL conversion for {InputUrl}", urlConversionHistory.InputUrl);
+                logger.LogInformation("Application sync context added URL conversion for mapping {MappingId}", urlConversionHistory.MappingTemplateId);
             }
             finally
             {
@@ -257,7 +269,7 @@ namespace Presentation
                 ITemplateManager templateManager = scope.ServiceProvider.GetRequiredService<ITemplateManager>();
                 await templateManager.AddWatchedUrl(watchedUrlAdding.Url, watchedUrlAdding.IntervalMinutes, watchedUrlAdding.MappingTemplateId);
                 watchedUrls = (await templateManager.GetWatchedUrls()).ToList();
-                logger.LogInformation("Application sync context added watched URL {Url}", watchedUrlAdding.Url);
+                logger.LogInformation("Application sync context added watched source for mapping {MappingId}", watchedUrlAdding.MappingTemplateId);
             }
             finally
             {

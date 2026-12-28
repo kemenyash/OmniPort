@@ -6,7 +6,7 @@ namespace Presentation.Models
     public class TemplateFieldRow
     {
         public int? Id { get; set; }
-        [Required] public string Name { get; set; } = string.Empty;
+        [Required] public required string Name { get; set; }
         [Required] public FieldDataType Type { get; set; }
         public FieldDataType? ItemType { get; set; }
         public List<TemplateFieldRow> Children { get; set; } = new();

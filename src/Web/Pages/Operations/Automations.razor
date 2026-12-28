@@ -1,0 +1,8 @@
+@page "/automations"
+@using Microsoft.AspNetCore.Authorization
+@using Web.Pages.Conversion
+@attribute [Authorize]
+@inject IAppLocalizer L
+
+<h1 class="mono-title">@L["Automations"]</h1>
+<TransformFile ShowConversion="false" ShowAutomations="true" />

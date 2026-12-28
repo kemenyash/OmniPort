@@ -7,7 +7,7 @@ namespace Presentation.Models
     {
         public int? Id { get; set; } // null => Create
 
-        [Required] public string Name { get; set; } = string.Empty;
+        [Required] public required string Name { get; set; }
         [Required] public SourceType SourceType { get; set; }
 
         [MinLength(1)]

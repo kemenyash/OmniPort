@@ -35,3 +35,6 @@ demo template inference, field mapping, and format conversion.
 
 XML files use the `<record>` node structure expected by the current OmniPort XML
 parser.
+## Nested JSON example
+
+Use [orders-source.json](orders-source.json) as the input and [orders-target.json](orders-target.json) as the output sample. The mapping editor can suggest `order_id` → `orderId`, `customer.full_name` → `customer.fullName`, and the unchanged email and items paths. The result keeps the original order identifier and both items. The output sample contains placeholders for the structure.

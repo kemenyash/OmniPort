@@ -1,0 +1,13 @@
+[
+  {
+    "order_id": "00042",
+    "customer": {
+      "full_name": "Taylor Example",
+      "email": "taylor@example.test"
+    },
+    "items": [
+      { "sku": "NOTE-A5", "quantity": 2 },
+      { "sku": "PEN-BLK", "quantity": 1 }
+    ]
+  }
+]

@@ -1,0 +1,8 @@
+@page "/history"
+@using Microsoft.AspNetCore.Authorization
+@using Web.Pages.Conversion
+@attribute [Authorize]
+@inject IAppLocalizer L
+
+<h1 class="mono-title">@L["History"]</h1>
+<TransformFile ShowConversion="false" ShowHistory="true" />
