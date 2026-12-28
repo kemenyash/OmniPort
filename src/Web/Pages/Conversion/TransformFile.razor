@@ -1,0 +1,514 @@
+@page "/transform"
+@using Microsoft.AspNetCore.Authorization
+@attribute [Authorize]
+@using Presentation.Inherits.Pages
+@using Presentation.Models
+@using BusinessLogic.Interfaces
+@using BusinessLogic.Enums
+@using BusinessLogic.Records
+@using BusinessLogic.Mappers
+@inherits TransformationBase
+@inject IAppLocalizer L
+@inject IJSRuntime JsRuntime
+@inject NavigationManager NavigationManager
+@inject IServiceScopeFactory HistoryScopes
+
+@if (ShowConversion)
+{
+<h1 class="mono-title">@L["Conversion"]</h1>
+<EditForm Model="@ViewModel.FormModel" OnValidSubmit="RunTransformation">
+    <DataAnnotationsValidator />
+    <ValidationSummary class="mb-4 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" />
+
+    <section class="rounded-lg border border-gray-200 bg-white p-4 shadow-sm sm:p-5">
+        <div class="mono-conversion">
+            <div class="mono-source">
+                <h2>@L["SourceSection"]</h2>
+            <div>
+                <div class="mb-1 text-sm font-medium text-gray-700">@L["ImportMode"]</div>
+                <div class="inline-flex rounded border border-gray-200 bg-gray-50 p-0.5">
+                    <button type="button"
+                            @onclick="() => SetMode(UploadMode.Upload)"
+                            class="@GetModeButtonClass(UploadMode.Upload)">
+                        @L["Upload"]
+                    </button>
+                    <button type="button"
+                            @onclick="() => SetMode(UploadMode.Url)"
+                            class="@GetModeButtonClass(UploadMode.Url)">
+                        @L["Url"]
+                    </button>
+                </div>
+            </div>
+
+        <div class="mt-5 grid gap-4">
+            @if (ViewModel.InputMode == UploadMode.Upload)
+            {
+                <div class="space-y-1">
+                    <label for="conversion-file" class="block text-sm font-medium text-gray-700">@L["UploadFile"]</label>
+                    <InputFile id="conversion-file" OnChange="OnFileChange"
+                               class="w-full rounded border border-dashed border-gray-300 bg-gray-50 px-3 py-2 text-sm" />
+
+                    <p class="text-xs text-gray-600">@L["DropOrChooseSource"]</p>
+                    @if (!string.IsNullOrWhiteSpace(ViewModel.FormModel.UploadedFileName))
+                    {
+                        <div class="text-sm text-gray-600">
+                            @L["Selected"] @ViewModel.FormModel.UploadedFileName
+                        </div>
+                    }
+                </div>
+            }
+
+            @if (ViewModel.InputMode == UploadMode.Url)
+            {
+                <div>
+                    <label for="conversion-url" class="mb-1 block text-sm font-medium text-gray-700">@L["FileUrl"]</label>
+                    <InputText id="conversion-url" @bind-Value="ViewModel.FormModel.FileUrl" @bind-Value:after="ViewModel.InvalidatePreview"
+                               class="w-full rounded border border-gray-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                               placeholder="https://example.com/file.xlsx" />
+                    <ValidationMessage For="@(() => ViewModel.FormModel.FileUrl)" />
+                </div>
+
+                <div>
+                    <label for="conversion-interval" class="mb-1 block text-sm font-medium text-gray-700">@L["CheckIntervalMin"]</label>
+                    <InputNumber id="conversion-interval" @bind-Value="ViewModel.FormModel.IntervalMinutes"
+                                 class="w-36 rounded border border-gray-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                                 min="1" max="1440" />
+                    <ValidationMessage For="@(() => ViewModel.FormModel.IntervalMinutes)" />
+                </div>
+            }
+        </div>
+
+            </div>
+            <div class="mono-result">
+                <h2>@L["ResultSection"]</h2>
+                <a href="/transform/samples" class="mt-2 block text-sm underline">@L["TransformFromSamples"]</a>
+                <a href="/transform/quick" class="mt-2 block text-sm underline">@L["QuickConversion"]</a>
+                <div>
+                <label for="conversion-template" class="mb-1 block text-sm font-medium text-gray-700">@L["Template"]</label>
+            <InputSelect id="conversion-template" @bind-Value="@ViewModel.FormModel.SelectedMappingTemplateId" @bind-Value:after="ViewModel.InvalidatePreview"
+                             class="w-full rounded border border-gray-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
+                <option value="0" disabled>@L["SelectTemplate"]</option>
+                @foreach (var joinedTemplate in ViewModel.JoinedTemplates)
+                {
+                    <option value="@joinedTemplate.Id">@joinedTemplate.FullName</option>
+                }
+            </InputSelect>
+            <ValidationMessage For="@(() => ViewModel.FormModel.SelectedMappingTemplateId)" />
+            </div>
+        <div class="mt-5 flex flex-wrap items-center gap-3">
+            <button type="button" class="mono-button" disabled="@(!ViewModel.CanAnalyze || ViewModel.IsBusy)"
+                    @onclick="ViewModel.AnalyzeSourceAsync">@L["FindTemplates"]</button>
+            @if (ViewModel.CanCancelUrlRead)
+            {
+                <button type="button" class="mono-button" @onclick="ViewModel.CancelUrlRead">@L["Cancel"]</button>
+            }
+            <button type="button" class="mono-button" disabled="@(!ViewModel.CanRun || ViewModel.IsBusy)"
+                    @onclick="ViewModel.PreviewAsync">@L["PreviewConversion"]</button>
+            <button type="submit"
+                    class="mono-button mono-primary"
+                    disabled="@(!ViewModel.CanRun || ViewModel.IsBusy)">
+                @(ViewModel.IsBusy ? L["Processing"] : L["RunTransformation"])
+            </button>
+
+            @if (ViewModel.InputMode == UploadMode.Url)
+            {
+                <button type="button"
+                        class="mono-button"
+                        disabled="@(!ViewModel.CanAddToWatchlist || ViewModel.IsBusy)"
+                        @onclick="AddToWatchlistFromForm">
+                    @L["AddToWatchlist"]
+                </button>
+            }
+        </div>
+        @if (!ViewModel.IsBusy && !ViewModel.CanRun)
+        {
+            <p class="mt-2 text-sm text-gray-600">@L[ViewModel.CanAnalyze ? "SelectTemplate" : "ConversionNeedsSource"]</p>
+        }
+
+        @if (ViewModel.PreviewContent is { } preview)
+        {
+            <h3 class="mt-4 text-sm font-medium">@L["PreviewSample"]</h3>
+            <pre class="mt-2 overflow-x-auto rounded bg-gray-50 p-3 text-xs">@preview</pre>
+        }
+
+        @if (ViewModel.Suggestions.Count > 0)
+        {
+            <details class="mt-4 text-sm" open>
+                <summary>@L["TemplateMatches"]</summary>
+                <ul class="mt-2 space-y-2">
+                    @foreach (var suggestion in ViewModel.Suggestions)
+                    {
+                        <li class="flex flex-wrap items-center gap-2">
+                            <span>@suggestion.Name · @L.Enum(suggestion.Compatibility)</span>
+                            @if (suggestion.Compatibility != TemplateCompatibility.Incompatible &&
+                                suggestion.Id != ViewModel.FormModel.SelectedMappingTemplateId)
+                            {
+                                <button type="button" class="mono-button" disabled="@ViewModel.IsBusy"
+                                        @onclick="() => ViewModel.SelectHistoryTemplate(suggestion.Id)">@L["ReuseTemplate"]</button>
+                            }
+                        </li>
+                    }
+                </ul>
+            </details>
+        }
+        @if (ViewModel.SourceDescription is not null &&
+             !ViewModel.Suggestions.Any(item => item.Compatibility != TemplateCompatibility.Incompatible))
+        {
+            <a href="/join-templates" class="mt-3 block underline">@L["CreateCompatibleTemplate"]</a>
+        }
+
+        @if (ViewModel.SourceDescription is { } source)
+        {
+            <details class="mt-4 text-sm">
+                <summary>@L["SourceSection"] · @L.Enum(source.Format) · @source.RecordCount</summary>
+                <ul class="mt-2 space-y-1">
+                    @foreach (var field in source.Fields)
+                    {
+                        <li class="break-all">
+                            @field.Path@(field.Type is { } type ? $" · {L.Enum(type)}" : "")
+                            @if (field.Example is not null && field.Type is not (BusinessLogic.Enums.FieldDataType.Object or BusinessLogic.Enums.FieldDataType.Array))
+                            {
+                                var example = Convert.ToString(field.Example, System.Globalization.CultureInfo.GetCultureInfo(L.Culture)) ?? "";
+                                <span class="text-gray-600"> · @(example.Length > 100 ? example[..100] + "…" : example)</span>
+                            }
+                        </li>
+                    }
+                </ul>
+            </details>
+            @if (source.MissingMappedFields.Count > 0)
+            {
+                <WorkspaceNotice>@L["MissingSourceFields"] @string.Join(", ", source.MissingMappedFields)</WorkspaceNotice>
+            }
+        }
+
+        @if (!string.IsNullOrWhiteSpace(ViewModel.ErrorMessage))
+        {
+            <WorkspaceNotice IsError="true">@L[ViewModel.ErrorMessage]</WorkspaceNotice>
+        }
+
+        @if (!string.IsNullOrWhiteSpace(ViewModel.SuccessMessage))
+        {
+            <div class="mt-4 rounded border border-green-200 bg-green-50 px-4 py-3 text-green-800">
+                <div>@L["TransformationCompleted"]</div>
+                @if (!string.IsNullOrWhiteSpace(ViewModel.LastOutputLink))
+                {
+                    <div class="mt-2 flex items-center gap-2">
+                        <a href="@ViewModel.LastOutputLink" target="_blank" class="text-green-700 underline">
+                            @L["OpenLatestResult"]
+                        </a>
+                        <button type="button"
+                                class="inline-flex h-8 w-8 items-center justify-center rounded border border-green-300 text-green-700 hover:bg-green-100"
+                                title="@L["CopyLink"]"
+                                aria-label="@L["CopyLink"]"
+                                @onclick="() => CopyLink(ViewModel.LastOutputLink)">
+                            @CopyIcon
+                        </button>
+                    </div>
+                }
+            </div>
+        }
+            </div>
+        </div>
+    </section>
+</EditForm>
+}
+
+@if (ShowAutomations && !ViewModel.WatchedUrls.Any())
+{
+    <WorkspaceNotice>@L["NoEntries"]</WorkspaceNotice>
+}
+
+@if (ShowAutomations && ViewModel.WatchedUrls.Any())
+{
+    <section class="mb-6 rounded-lg border border-gray-200 bg-white shadow-sm">
+        <div class="border-b border-gray-100 px-4 py-3">
+            <h2 class="text-lg font-semibold text-gray-950">@L["WatchedUrls"]</h2>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="min-w-full text-sm">
+                <thead class="bg-gray-50 text-gray-600">
+                    <tr>
+                        <th class="px-4 py-3 text-left font-medium">@L["Url"]</th>
+                        <th class="px-4 py-3 text-left font-medium">@L["Template"]</th>
+                        <th class="px-4 py-3 text-left font-medium">@L["IntervalMin"]</th>
+                        <th class="px-4 py-3 text-left font-medium">@L["LastWatchCheck"]</th>
+                        <th class="px-4 py-3 text-left font-medium">@L["StableLink"]</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    @foreach (var watchedUrl in ViewModel.WatchedUrls)
+                    {
+                        <tr class="align-top hover:bg-gray-50">
+                            <td class="max-w-[360px] px-4 py-3 text-gray-700">
+                                <div class="truncate">@DisplaySourceHost(watchedUrl.Url)</div>
+                            </td>
+                            <td class="px-4 py-3 text-gray-700">@watchedUrl.MappingTemplateName</td>
+                            <td class="px-4 py-3 text-gray-700">@watchedUrl.IntervalMinutes</td>
+                            <td class="px-4 py-3">
+                                @if (watchedUrl.IsPaused)
+                                {
+                                    <span class="block">@L["WatchPaused"]</span>
+                                }
+                                @if (watchedUrl.LastCheckedAtUtc is { } checkedAt)
+                                {
+                                    <span>@(Enum.TryParse<WatchCheckStatus>(watchedUrl.LastCheckStatus, out var status) ? L.Enum(status) : "—")</span>
+                                    <time class="block text-xs text-gray-600" datetime="@checkedAt.ToString("O")">
+                                        @DateTime.SpecifyKind(checkedAt, DateTimeKind.Utc).ToLocalTime().ToString("g", System.Globalization.CultureInfo.GetCultureInfo(L.Culture))
+                                    </time>
+                                }
+                                else
+                                {
+                                    <span>@L["WatchAwaitingCheck"]</span>
+                                }
+                                @if (!watchedUrl.IsPaused && watchedUrl.LastCheckedAtUtc is { } lastCheck)
+                                {
+                                    <span class="block text-xs text-gray-600">@L["NextWatchCheck"] · @FormatWatchTime(lastCheck.AddMinutes(watchedUrl.IntervalMinutes))</span>
+                                }
+                                <WatchControls @key="watchedUrl.Id" Watch="watchedUrl" />
+                            </td>
+                            <td class="px-4 py-3">
+                                @{
+                                    var stableLink = $"/watch/{watchedUrl.Id}/latest";
+                                }
+                                <div class="flex items-center gap-2">
+                                    <a href="@stableLink" target="_blank" class="font-medium text-blue-600 hover:underline">
+                                        @L["LatestResult"]
+                                    </a>
+                                    <button type="button"
+                                            class="inline-flex h-8 w-8 items-center justify-center rounded border border-gray-300 text-gray-700 hover:bg-gray-100"
+                                            title="@L["CopyStableLink"]"
+                                            aria-label="@L["CopyStableLink"]"
+                                            @onclick="() => CopyLink(stableLink)">
+                                        @CopyIcon
+                                    </button>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </section>
+}
+
+@if (ShowHistory)
+{
+
+    <section class="rounded-lg border border-gray-200 bg-white">
+        <form class="flex flex-wrap items-end gap-3 border-b border-gray-200 p-3" @onsubmit="SearchHistory" @onsubmit:preventDefault>
+            <label class="grid gap-1 text-sm">
+                @L["HistorySearch"]
+                <input type="search" class="mono-button" @bind="historyQuery" />
+            </label>
+            <label class="grid gap-1 text-sm">
+                @L["SourceSection"]
+                <select class="mono-button" @bind="historyMode">
+                    <option value="">@L["AllSources"]</option>
+                    <option value="@UploadMode.Upload">@L["Upload"]</option>
+                    <option value="@UploadMode.Url">@L["Url"]</option>
+                </select>
+            </label>
+            <button type="submit" class="mono-button" disabled="@historyLoading">@L["SearchHistory"]</button>
+        </form>
+        @if (historyLoadFailed)
+        {
+            <WorkspaceNotice IsError="true">@L["HistoryLoadFailed"]</WorkspaceNotice>
+        }
+        else if (historyLoading)
+        {
+            <WorkspaceNotice>@L["Processing"]</WorkspaceNotice>
+        }
+        else if (historyResult.Items.Count == 0)
+        {
+            <WorkspaceNotice>@L["NoEntries"]</WorkspaceNotice>
+        }
+        else
+        {
+        <div class="overflow-x-auto">
+            <table class="min-w-full text-sm">
+                <thead class="bg-gray-50 text-left">
+                    <tr>
+                        <th scope="col" class="px-4 py-3">@L["SourceSection"]</th>
+                        <th scope="col" class="px-4 py-3">@L["ConvertedAt"]</th>
+                        <th scope="col" class="px-4 py-3">@L["Template"]</th>
+                        <th scope="col" class="px-4 py-3">@L["Output"]</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    @foreach (var item in historyResult.Items)
+                    {
+                        <tr class="align-top">
+                            <td class="max-w-[360px] px-4 py-3">
+                                <span class="block break-all">@(item.IsUrl ? DisplaySourceHost(item.Source) : item.Source)</span>
+                                <span class="text-xs text-gray-600">@(item.IsUrl ? L["Url"] : L["Upload"])</span>
+                            </td>
+                            <td class="whitespace-nowrap px-4 py-3">@item.ConvertedAt.ToLocalTime()</td>
+                            <td class="px-4 py-3">
+                                @(item.TemplateId is null && string.IsNullOrEmpty(item.Template) ? L["OneOffConversion"] : item.Template)
+                                @if (ViewModel.JoinedTemplates.Any(template => template.Id == item.TemplateId))
+                                {
+                                    <a class="block underline" href="@($"/transform?template={item.TemplateId}")">@L["ReuseTemplate"]</a>
+                                }
+                            </td>
+                            <td class="px-4 py-3">
+                                <span class="block text-xs text-gray-600">@L["TransformationCompleted"]</span>
+                                <div class="flex items-center gap-2">
+                                    <a href="@item.OutputLink" class="underline" download>@L["Output"]</a>
+                                    <button type="button" class="mono-button" aria-label="@L["CopyLink"]"
+                                            @onclick="() => CopyLink(item.OutputLink)">
+                                        @CopyIcon
+                                    </button>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <div class="flex flex-wrap gap-2 border-t border-gray-200 p-3">
+            <button type="button" class="mono-button" disabled="@(historyPage == 0)" @onclick="() => LoadHistory(historyPage - 1)">@L["PreviousHistoryPage"]</button>
+            <button type="button" class="mono-button" disabled="@(!historyResult.HasNext)" @onclick="() => LoadHistory(historyPage + 1)">@L["NextHistoryPage"]</button>
+        </div>
+        }
+    </section>
+}
+
+@if (!string.IsNullOrWhiteSpace(copiedLinkMessage))
+{
+    <div class="fixed bottom-4 right-4 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg">
+        @copiedLinkMessage
+    </div>
+}
+
+@code {
+    [Parameter] public bool ShowConversion { get; set; } = true;
+    [Parameter] public bool ShowAutomations { get; set; }
+    [Parameter] public bool ShowHistory { get; set; }
+
+    [SupplyParameterFromQuery(Name = "template")] public int? HistoryTemplateId { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        if (ShowConversion && HistoryTemplateId is int templateId)
+        {
+            ViewModel.SelectHistoryTemplate(templateId);
+        }
+    }
+
+    private string? copiedLinkMessage;
+    private string FormatWatchTime(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc)
+        .ToLocalTime().ToString("g", System.Globalization.CultureInfo.GetCultureInfo(L.Culture));
+
+    private static string DisplaySourceHost(string value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var address) ? address.IdnHost : "—";
+    private string historyQuery = "";
+    private UploadMode? historyMode;
+    private int historyPage;
+    private const int HistoryPageSize = 25;
+
+    private ConversionHistoryPage historyResult = new([], false);
+    private string activeHistoryQuery = "";
+    private UploadMode? activeHistoryMode;
+    private bool historyLoading;
+    private bool historyLoadFailed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await base.OnInitializedAsync();
+        if (ShowHistory)
+        {
+            await LoadHistory(0);
+        }
+    }
+
+    private Task SearchHistory()
+    {
+        activeHistoryMode = historyMode;
+        activeHistoryQuery = historyQuery;
+        return LoadHistory(0);
+    }
+
+    private async Task LoadHistory(int page)
+    {
+        if (historyLoading)
+        {
+            return;
+        }
+
+        historyLoading = true;
+        historyLoadFailed = false;
+        try
+        {
+            using var scope = HistoryScopes.CreateScope();
+            var reader = scope.ServiceProvider.GetRequiredService<IConversionHistoryReader>();
+            bool? isUrl = activeHistoryMode is { } mode ? mode == UploadMode.Url : null;
+            historyResult = await reader.ReadAsync(activeHistoryQuery, isUrl, page, HistoryPageSize);
+            historyPage = page;
+        }
+        catch (Exception)
+        {
+            historyLoadFailed = true;
+        }
+        finally
+        {
+            historyLoading = false;
+        }
+    }
+
+    private string GetModeButtonClass(UploadMode mode)
+    {
+        return ViewModel.InputMode == mode
+            ? "rounded px-3 py-1.5 text-sm font-medium bg-blue-600 text-white shadow-sm"
+            : "rounded px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-white";
+    }
+
+    private static RenderFragment CopyIcon => builder =>
+    {
+        builder.OpenElement(0, "svg");
+        builder.AddAttribute(1, "xmlns", "http://www.w3.org/2000/svg");
+        builder.AddAttribute(2, "viewBox", "0 0 24 24");
+        builder.AddAttribute(3, "fill", "none");
+        builder.AddAttribute(4, "stroke", "currentColor");
+        builder.AddAttribute(5, "stroke-width", "2");
+        builder.AddAttribute(6, "stroke-linecap", "round");
+        builder.AddAttribute(7, "stroke-linejoin", "round");
+        builder.AddAttribute(8, "class", "h-4 w-4");
+        builder.OpenElement(9, "rect");
+        builder.AddAttribute(10, "width", "14");
+        builder.AddAttribute(11, "height", "14");
+        builder.AddAttribute(12, "x", "8");
+        builder.AddAttribute(13, "y", "8");
+        builder.AddAttribute(14, "rx", "2");
+        builder.AddAttribute(15, "ry", "2");
+        builder.CloseElement();
+        builder.OpenElement(16, "path");
+        builder.AddAttribute(17, "d", "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2");
+        builder.CloseElement();
+        builder.CloseElement();
+    };
+
+    private async Task CopyLink(string? link)
+    {
+        if (string.IsNullOrWhiteSpace(link))
+        {
+            return;
+        }
+
+        var absoluteLink = NavigationManager.ToAbsoluteUri(link).ToString();
+
+        try
+        {
+            var copied = await JsRuntime.InvokeAsync<bool>("omniPortClipboard.copyText", absoluteLink);
+            copiedLinkMessage = copied ? L["LinkCopied"] : L["LinkCopyFailed"];
+        }
+        catch
+        {
+            copiedLinkMessage = L["LinkCopyFailed"];
+        }
+
+        StateHasChanged();
+        await Task.Delay(1600);
+        copiedLinkMessage = null;
+        StateHasChanged();
+    }
+}

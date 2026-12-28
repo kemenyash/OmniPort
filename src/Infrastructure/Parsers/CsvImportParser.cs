@@ -13,7 +13,8 @@ namespace Infrastructure.Parsers
             using CsvReader csv = new CsvReader(reader, new CsvConfiguration(CultureInfo.InvariantCulture)
             {
                 HasHeaderRecord = true,
-                IgnoreBlankLines = true
+                IgnoreBlankLines = true,
+                DetectDelimiter = true
             });
 
             if (!await csv.ReadAsync())
@@ -27,6 +28,7 @@ namespace Infrastructure.Parsers
 
             while (await csv.ReadAsync())
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 Dictionary<string, object?> row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
 
                 for (int i = 0; i < headers.Length; i++)

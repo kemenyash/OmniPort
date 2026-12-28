@@ -9,14 +9,22 @@ namespace Infrastructure
         public DbSet<BasicTemplateData> BasicTemplates => Set<BasicTemplateData>();
         public DbSet<FieldData> Fields => Set<FieldData>();
         public DbSet<MappingTemplateData> MappingTemplates => Set<MappingTemplateData>();
+        public DbSet<MappingVersionData> MappingVersions => Set<MappingVersionData>();
         public DbSet<MappingFieldData> MappingFields => Set<MappingFieldData>();
         public DbSet<FileConversionHistoryData> FileConversionHistory => Set<FileConversionHistoryData>();
         public DbSet<UrlConversionHistoryData> UrlConversionHistory => Set<UrlConversionHistoryData>();
         public DbSet<UrlFileGettingData> UrlFileGetting => Set<UrlFileGettingData>();
+        public DbSet<WatchCheckData> WatchChecks => Set<WatchCheckData>();
+
+        [DbFunction("omniport_contains")]
+        public static bool ContainsIgnoreCase(string value, string term) =>
+            throw new NotSupportedException("This function is evaluated by SQLite.");
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<WatchCheckData>().HasIndex(check => new { check.WatchId, check.CheckedAtUtc, check.Id });
+            modelBuilder.HasDbFunction(typeof(OmniPortDataContext).GetMethod(nameof(ContainsIgnoreCase))!);
 
             modelBuilder.Entity<BasicTemplateData>()
                 .HasIndex(x => x.Name).IsUnique(false);
@@ -66,13 +74,16 @@ namespace Infrastructure
                 .HasOne(h => h.MappingTemplate)
                 .WithMany(m => m.FileConversions)
                 .HasForeignKey(h => h.MappingTemplateId)
-                .OnDelete(DeleteBehavior.Cascade);
+                .OnDelete(DeleteBehavior.SetNull);
 
             modelBuilder.Entity<UrlConversionHistoryData>()
                 .HasOne(h => h.MappingTemplate)
                 .WithMany(m => m.UrlConversions)
                 .HasForeignKey(h => h.MappingTemplateId)
-                .OnDelete(DeleteBehavior.Cascade);
+                .OnDelete(DeleteBehavior.SetNull);
+
+            modelBuilder.Entity<MappingVersionData>()
+                .HasIndex(version => new { version.MappingTemplateId, version.VersionNumber }).IsUnique();
 
             modelBuilder.Entity<UrlFileGettingData>()
                 .HasIndex(x => new { x.Url, x.MappingTemplateId })

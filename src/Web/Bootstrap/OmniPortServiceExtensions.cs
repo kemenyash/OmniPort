@@ -1,9 +1,11 @@
 using Microsoft.AspNetCore.Authentication.Cookies;
+using BusinessLogic.Interfaces;
 using Microsoft.AspNetCore.Identity;
 using Infrastructure;
 using Infrastructure.Auth;
 using Presentation;
 using Web.Localization;
+using Web.Background;
 using Web.Telemetry;
 
 namespace Web.Bootstrap
@@ -18,6 +20,10 @@ namespace Web.Bootstrap
 
             services.AddOmniPortInfrastructure(connectionString);
             services.AddOmniPortPresentation(configuration);
+            services.AddSingleton<WatchedHashSyncService>();
+            services.AddSingleton(TimeProvider.System);
+            services.AddSingleton<IWatchRunner>(provider => provider.GetRequiredService<WatchedHashSyncService>());
+            services.AddHostedService(provider => provider.GetRequiredService<WatchedHashSyncService>());
 
             services.AddRazorComponents()
                     .AddInteractiveServerComponents();
@@ -46,6 +52,7 @@ namespace Web.Bootstrap
                 });
 
             services.AddAuthorization();
+            services.AddScoped<IUserAdministration, IdentityUserAdministration>();
 
             services.AddIdentityCore<AppUser>(options =>
             {

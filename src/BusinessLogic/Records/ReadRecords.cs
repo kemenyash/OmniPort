@@ -76,7 +76,7 @@ namespace BusinessLogic.Records
         DateTime ConvertedAt,
         string FileName,
         string OutputLink,
-        int MappingTemplateId,
+        int? MappingTemplateId,
         string MappingTemplateName
     );
 
@@ -85,8 +85,9 @@ namespace BusinessLogic.Records
         DateTime ConvertedAt,
         string InputUrl,
         string OutputLink,
-        int MappingTemplateId,
-        string MappingTemplateName
+        int? MappingTemplateId,
+        string MappingTemplateName,
+        int? MappingVersionId = null
     );
 
     public record WatchedUrlDto(
@@ -94,6 +95,10 @@ namespace BusinessLogic.Records
         string Url,
         int IntervalMinutes,
         int MappingTemplateId,
-        string MappingTemplateName
+        string MappingTemplateName,
+        int? MappingVersionId = null,
+        DateTime? LastCheckedAtUtc = null,
+        string? LastCheckStatus = null,
+        bool IsPaused = false
     );
 }

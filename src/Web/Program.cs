@@ -1,8 +1,6 @@
 using BusinessLogic.Interfaces;
-using Web;
 using Web.Bootstrap;
 using Web.Pages;
-using Web.Telemetry;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
@@ -30,6 +28,7 @@ app.UseOmniPortPipeline();
 app.MapOmniPortAuthEndpoints();
 app.MapOmniPortCultureEndpoints();
 app.MapOmniPortWatchEndpoints();
+app.MapStaticAssets();
 
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 

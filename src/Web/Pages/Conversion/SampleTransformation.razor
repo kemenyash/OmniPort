@@ -1,0 +1,383 @@
+@page "/transform/samples"
+@using Microsoft.AspNetCore.Authorization
+@attribute [Authorize]
+@using BusinessLogic.Enums
+@using BusinessLogic.Interfaces
+@using BusinessLogic.Models
+@using BusinessLogic.Mappers
+@using BusinessLogic.Utilities
+@inject ITransformationExecutionService Executor
+@inject IAppSyncContext SyncContext
+@inject IServiceScopeFactory Scopes
+@inject IAppLocalizer L
+@inject IJSRuntime JS
+
+<NavigationLock ConfirmExternalNavigation="@dirty" OnBeforeInternalNavigation="ConfirmNavigation" />
+<h1 class="mono-title">@L["TransformFromSamples"]</h1>
+<div class="mono-conversion border border-gray-200 rounded-lg p-4">
+    <label class="mono-source">
+        <strong class="block">@L["SourceSection"]</strong>
+        <InputFile id="sample-source" disabled="@busy" accept=".csv,.json,.xml,.xlsx,.xls"
+                   class="mono-button mt-2 w-full" OnChange="args => ReadSample(args, false)" />
+        <span class="block break-all text-sm">@sourceName</span>
+    </label>
+    <label class="mono-result">
+        <strong class="block">@L["TargetSample"]</strong>
+        <InputFile id="sample-target" disabled="@busy" accept=".csv,.json"
+                   class="mono-button mt-2 w-full" OnChange="args => ReadSample(args, true)" />
+        <span class="block break-all text-sm">@targetName</span>
+        <small>@L["TargetSampleShapeOnly"]</small>
+    </label>
+</div>
+<label class="mt-3 grid max-w-md gap-1 text-sm">
+    @L["TargetFromLibrary"]
+    <select id="library-target" class="mono-button" value="@libraryTarget" @onchange="SelectLibraryTarget" disabled="@busy">
+        <option value="">@L["TargetSample"]</option>
+        @foreach (var structure in SyncContext.BasicTemplatesFull.Where(item => item.SourceType is SourceType.CSV or SourceType.JSON))
+        {
+            <option value="@structure.Id">@structure.Name · @L.Enum(structure.SourceType)</option>
+        }
+    </select>
+</label>
+
+@if (error is not null)
+{
+    <WorkspaceNotice IsError="true">@L[error]</WorkspaceNotice>
+}
+@if (busy)
+{
+    <WorkspaceNotice>@L["Processing"]</WorkspaceNotice>
+}
+
+@if (source is not null && target is not null && choices.Count > 0)
+{
+    <div class="mt-5 flex flex-wrap items-end gap-3">
+        <label class="grid gap-1 text-sm">
+            @L["MappingSearch"]
+            <input type="search" class="mono-button" @bind="search" @bind:event="oninput" />
+        </label>
+        <label class="mono-button"><input type="checkbox" @bind="unmappedOnly" /> @L["UnmappedOnly"]</label>
+        <button type="button" class="mono-button" disabled="@(busy || undo is null)" @onclick="Undo">@L["UndoMapping"]</button>
+    </div>
+    <div class="mt-3 overflow-x-auto">
+        <table class="min-w-full text-sm">
+            <thead class="bg-gray-50 text-left">
+                <tr>
+                    <th scope="col" class="p-3">@L["ResultSection"]</th>
+                    <th scope="col" class="p-3">@L["SourceSection"]</th>
+                    <th scope="col" class="p-3">@L["SampleValue"]</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100">
+                @foreach (var row in choices.Where(row => (!unmappedOnly || row.Selection == "") &&
+                             row.Target.TargetPath.Contains(search, StringComparison.OrdinalIgnoreCase)))
+                {
+                    var field = SourceFieldFor(row);
+                    <tr @key="row.Target.TargetPath">
+                        <td class="p-3"><strong>@row.Target.TargetPath</strong> · @L.Enum(row.Target.TargetType)</td>
+                        <td class="p-3">
+                            <select aria-label="@row.Target.TargetPath" class="mono-button" disabled="@busy"
+                                    value="@row.Selection" @onchange="args => Change(row, args.Value?.ToString())">
+                                <option value="">@L["SelectMappingField"]</option>
+                                <option value="skip">@L["SkipMappingField"]</option>
+                                @foreach (var sourceField in source.Description.Fields.Where(field =>
+                                    (field.Type == FieldDataType.Array) == (row.Target.TargetType == FieldDataType.Array)))
+                                {
+                                    <option value="@("field:" + sourceField.Path)">@sourceField.Path</option>
+                                }
+                            </select>
+                        </td>
+                        <td class="p-3 break-all">@FormatExample(field?.Example)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+
+    <div class="mt-4 flex flex-wrap gap-2">
+        <button type="button" class="mono-button" disabled="@(!CanPreview || busy)" @onclick="Preview">@L["PreviewConversion"]</button>
+        <button type="button" class="mono-button mono-primary" disabled="@(busy || prepared is null)" @onclick="Run">@L["RunTransformation"]</button>
+    </div>
+    @if (!CanPreview)
+    {
+        <p class="mt-2 text-sm">@L["ResolveSampleFields"]</p>
+    }
+    @if (preview is not null)
+    {
+        <div class="mono-conversion mt-4">
+            <div class="min-w-0">
+                <h2>@L["SourceSection"]</h2>
+                <pre class="overflow-x-auto bg-gray-50 p-3 text-xs">@InputPreview</pre>
+            </div>
+            <div class="min-w-0">
+                <h2>@L["ResultSection"]</h2>
+                <pre id="sample-preview" class="overflow-x-auto bg-gray-50 p-3 text-xs">@preview</pre>
+            </div>
+        </div>
+        <div class="mt-4 flex flex-wrap items-end gap-2">
+            <label class="grid gap-1 text-sm">
+                @L["Template"]
+                <input id="sample-template-name" class="mono-button" maxlength="120"
+                       @bind="templateName" @bind:event="oninput" disabled="@(busy || savedId is not null)" />
+            </label>
+            <button type="button" class="mono-button" disabled="@(busy || savedId is not null || string.IsNullOrWhiteSpace(templateName))"
+                    @onclick="Save">@L["SaveSampleTemplate"]</button>
+        </div>
+    }
+}
+@if (output is not null)
+{
+    <a href="@output" download class="mt-3 block underline">@L["OpenLatestResult"]</a>
+}
+@if (savedId is { } id)
+{
+    <a href="@($"/transform?template={id}")" class="mt-3 block underline">@L["ReuseTemplate"]</a>
+}
+
+@code {
+    [Parameter] public TransformationSample? InitialSource { get; set; }
+    [Parameter] public string? InitialSourceName { get; set; }
+    private TransformationSample? source;
+    private SourceDescription? target;
+    private string? sourceName;
+    private string? targetName;
+    private int? libraryTarget;
+    private string? error;
+    private bool busy;
+    private bool dirty;
+    private string search = "";
+    private string templateName = "";
+    private bool unmappedOnly;
+    private List<MappingChoice> choices = [];
+    private (MappingChoice Row, string Selection)? undo;
+    private PreparedTransformation? prepared;
+    private string? preview;
+    private string? output;
+    private int? savedId;
+
+    private bool CanPreview => choices.Count > 0 && choices.All(row => row.Selection != "") &&
+        choices.Any(row => row.Selection.StartsWith("field:", StringComparison.Ordinal));
+
+    private string InputPreview => System.Text.Json.JsonSerializer.Serialize(source!.Rows.Take(10),
+        new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+
+    protected override async Task OnInitializedAsync()
+    {
+        await SyncContext.Initialize();
+        source = InitialSource;
+        sourceName = InitialSourceName;
+    }
+
+    private async Task ReadSample(InputFileChangeEventArgs args, bool isTarget)
+    {
+        if (busy) return;
+        busy = true;
+        error = null;
+        dirty = true;
+        InvalidateResult();
+        choices = [];
+        undo = null;
+        if (isTarget) { target = null; targetName = null; libraryTarget = null; }
+        else { source = null; sourceName = null; }
+        try
+        {
+            var file = args.File;
+            var format = Path.GetExtension(file.Name).ToLowerInvariant() switch
+            {
+                ".csv" => SourceType.CSV,
+                ".json" => SourceType.JSON,
+                ".xml" => SourceType.XML,
+                ".xlsx" or ".xls" => SourceType.Excel,
+                _ => SourceType.Unknown
+            };
+            if (format == SourceType.Unknown || (isTarget && format is not (SourceType.CSV or SourceType.JSON)))
+            {
+                error = "SampleFormatUnsupported";
+                return;
+            }
+
+            if (isTarget)
+            {
+                var description = await Executor.AnalyzeUpload(file, format, CancellationToken.None);
+                if (!IsSupported(description, isTarget: true)) { error = "SampleUnsupportedFields"; return; }
+                target = description;
+                targetName = file.Name;
+            }
+            else
+            {
+                var sample = await Executor.ReadSample(file, format, CancellationToken.None);
+                if (!IsSupported(sample.Description, isTarget: false)) { error = "SampleUnsupportedFields"; return; }
+                source = sample;
+                sourceName = file.Name;
+            }
+
+            BuildChoices();
+        }
+        catch (Exception)
+        {
+            error = "SampleReadFailed";
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private static bool IsSupported(SourceDescription description, bool isTarget) =>
+        description.Fields.Count > 0 && description.Fields.All(field => field.Type != FieldDataType.Object &&
+            !field.Path.Contains('[') && !field.Path.Contains(']') &&
+            (!isTarget || description.Format == SourceType.JSON || (field.Type != FieldDataType.Array && !field.Path.Contains('.'))));
+
+    private void SelectLibraryTarget(ChangeEventArgs args)
+    {
+        InvalidateResult();
+        dirty = true;
+        libraryTarget = int.TryParse(args.Value?.ToString(), out var id) ? id : null;
+        var structure = SyncContext.BasicTemplatesFull.FirstOrDefault(item => item.Id == libraryTarget);
+        targetName = structure?.Name;
+        target = structure is null ? null : new SourceDescription(structure.SourceType, 0,
+            GetLibraryFields(structure.Fields).ToArray(), []);
+        if (target is not null && !IsSupported(target, isTarget: true))
+        {
+            target = null;
+            error = "SampleUnsupportedFields";
+        }
+
+        BuildChoices();
+    }
+
+    private static IEnumerable<SourceField> GetLibraryFields(
+        IEnumerable<BusinessLogic.Records.TemplateFieldDto> fields, string prefix = "")
+    {
+        foreach (var field in fields)
+        {
+            var path = prefix + field.Name;
+            if (field.Type == FieldDataType.Object)
+            {
+                foreach (var child in GetLibraryFields(field.Children, path + ".")) yield return child;
+            }
+            else
+            {
+                yield return new SourceField(path, field.Type, null);
+            }
+        }
+    }
+
+    private void BuildChoices()
+    {
+        undo = null;
+        choices = source is not null && target is not null
+            ? SampleMapping.Suggest(source.Description, target).Select(mapping => new MappingChoice
+            {
+                Target = mapping,
+                Selection = mapping.SourcePath is { } path ? "field:" + path : ""
+            }).ToList()
+            : [];
+    }
+
+    private SourceField? SourceFieldFor(MappingChoice row) =>
+        row.Selection.StartsWith("field:", StringComparison.Ordinal)
+            ? source?.Description.Fields.FirstOrDefault(field => field.Path == row.Selection[6..]) : null;
+
+    private static string FormatExample(object? value)
+    {
+        if (value is null) return "";
+        var text = value is string scalar ? scalar : System.Text.Json.JsonSerializer.Serialize(value);
+        return text.Length > 160 ? text[..160] + "…" : text;
+    }
+
+    private IReadOnlyList<SampleFieldMapping> SelectedMappings() =>
+        choices.Select(row => row.Target with { SourcePath = SourceFieldFor(row)?.Path }).ToArray();
+
+    private void Change(MappingChoice row, string? value)
+    {
+        undo = (row, row.Selection);
+        row.Selection = value ?? "";
+        dirty = true;
+        InvalidateResult();
+    }
+
+    private void Undo()
+    {
+        if (undo is not { } previous) return;
+        previous.Row.Selection = previous.Selection;
+        undo = null;
+        InvalidateResult();
+    }
+
+    private void InvalidateResult()
+    {
+        prepared = null;
+        preview = null;
+        output = null;
+        savedId = null;
+        error = null;
+    }
+
+    private void Preview()
+    {
+        if (!CanPreview || busy || source is null || target is null) return;
+        InvalidateResult();
+        try
+        {
+            var draft = SampleMapping.ToDraft(source.Description, FileToFormatConverter.ToExtension(target.Format), SelectedMappings());
+            prepared = Executor.PrepareSample(source, Path.GetFileNameWithoutExtension(sourceName) ?? "sample", draft);
+            preview = Executor.Preview(prepared);
+        }
+        catch (Exception)
+        {
+            prepared = null;
+            error = "SampleMappingFailed";
+        }
+    }
+
+    private async Task Run()
+    {
+        if (busy || prepared is null) return;
+        busy = true;
+        error = null;
+        try
+        {
+            var link = await Executor.Execute(prepared);
+            await SyncContext.AddFileConversion(new(0, DateTime.UtcNow, sourceName!, link, savedId, templateName.Trim()));
+            output = link;
+        }
+        catch (Exception) { error = "ConversionError"; }
+        finally { busy = false; }
+    }
+
+    private async Task Save()
+    {
+        if (busy || prepared is null || source is null || target is null || string.IsNullOrWhiteSpace(templateName))
+        {
+            return;
+        }
+
+        busy = true;
+        error = null;
+        try
+        {
+            using var scope = Scopes.CreateScope();
+            var writer = scope.ServiceProvider.GetRequiredService<ISampleTemplateWriter>();
+            savedId = await writer.SaveAsync(templateName.Trim(), source.Description, target, SelectedMappings());
+            dirty = false;
+            await SyncContext.RefreshAll();
+        }
+        catch (Exception) { error = "SampleSaveFailed"; }
+        finally { busy = false; }
+    }
+
+    private async Task ConfirmNavigation(LocationChangingContext context)
+    {
+        if (dirty && !await JS.InvokeAsync<bool>("confirm", L["DiscardSampleChanges"]))
+        {
+            context.PreventNavigation();
+        }
+    }
+
+    private sealed class MappingChoice
+    {
+        public required SampleFieldMapping Target { get; init; }
+        public required string Selection { get; set; }
+    }
+}

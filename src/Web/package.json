@@ -1,0 +1,9 @@
+{
+	"private": true,
+	"scripts": {
+		"build:css": "tailwindcss -i tailwind.css -o wwwroot/tailwind.generated.css --content './Pages/**/*.razor' --minify"
+	},
+	"devDependencies": {
+		"tailwindcss": "3.4.19"
+	}
+}

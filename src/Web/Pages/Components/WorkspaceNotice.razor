@@ -1,0 +1,7 @@
+<p class="@(IsError ? "mono-notice mono-notice-error" : "mono-notice")"
+   role="@(IsError ? "alert" : "status")">@ChildContent</p>
+
+@code {
+    [Parameter] public bool IsError { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

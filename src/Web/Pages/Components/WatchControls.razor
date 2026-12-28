@@ -1,0 +1,184 @@
+@using BusinessLogic.Interfaces
+@using BusinessLogic.Records
+@inject IAppLocalizer L
+@inject IServiceScopeFactory Scopes
+@inject IWatchRunner Runner
+@inject IAppSyncContext Sync
+
+<div class="mt-2 space-y-2">
+    @if (LastSuccess is { } success)
+    {
+        <p class="text-xs text-gray-600">
+            @L["WatchLastSuccess"] · @DateTime.SpecifyKind(success, DateTimeKind.Utc).ToLocalTime().ToString("g", System.Globalization.CultureInfo.GetCultureInfo(L.Culture))
+        </p>
+    }
+    else
+    {
+        <p class="text-xs text-gray-600">@L["WatchNoOutput"]</p>
+    }
+    <button type="button" class="mono-button" disabled="@busy" @onclick="Run">@L["RunWatchNow"]</button>
+    <button type="button" class="mono-button" disabled="@busy" @onclick="PauseOrResume">
+        @L[Watch.IsPaused ? "ResumeWatch" : "PauseWatch"]
+    </button>
+    <button type="button" class="mono-button" disabled="@busy" aria-expanded="@settings" @onclick="ToggleSettings">
+        @L["WatchSettings"]
+    </button>
+    <button type="button" class="mono-button" disabled="@busy" aria-expanded="@showChecks" @onclick="ToggleChecks">
+        @L["WatchCheckHistory"]
+    </button>
+    @if (showChecks)
+    {
+        <ul class="space-y-2 text-sm" aria-label="@L["WatchCheckHistory"]">
+            @foreach (var check in checks)
+            {
+                <li class="border-b border-gray-200 pb-2">
+                    <time datetime="@check.CheckedAtUtc.ToString("O")">@FormatTime(check.CheckedAtUtc)</time>
+                    <span> · @L.Enum(check.Status) · @L[check.Manual ? "WatchManualCheck" : "WatchScheduledCheck"]</span>
+                    @if (check.Issue is { } issue)
+                    {
+                        <p>@L.Enum(issue.Reason)</p>
+                        @if (issue.Fields.Count > 0)
+                        {
+                            <p class="break-all">@string.Join(", ", issue.Fields)</p>
+                            <a href="@($"/templates/{Watch.MappingTemplateId}/versions")" class="underline">@L["ManageTemplateVersions"]</a>
+                        }
+                    }
+                </li>
+            }
+        </ul>
+        @if (checks.Count == 0)
+        {
+            <WorkspaceNotice>@L["NoEntries"]</WorkspaceNotice>
+        }
+    }
+    @if (settings)
+    {
+        <div class="grid gap-2">
+            <label class="grid gap-1">
+                @L["IntervalMin"]
+                <input class="mono-button" type="number" min="1" max="1440" @bind="interval" />
+            </label>
+            <button type="button" class="mono-button" disabled="@(busy || interval is < 1 or > 1440)"
+                    @onclick="SaveInterval">@L["SaveWatchInterval"]</button>
+            <label class="grid gap-1">
+                @L["TemplateVersion"]
+                <select class="mono-button" @bind="versionId" disabled="@busy">
+                    <option value="">@L["SelectWatchVersion"]</option>
+                    @foreach (var version in versions)
+                    {
+                        <option value="@version.Id">@L["TemplateVersion"] @version.Number</option>
+                    }
+                </select>
+            </label>
+            <button type="button" class="mono-button" disabled="@(busy || versionId is null || versionId == Watch.MappingVersionId)"
+                    @onclick="ApplyVersion">@L["SwitchWatchVersion"]</button>
+        </div>
+    }
+    @if (notice is not null)
+    {
+        <WorkspaceNotice IsError="@failed">@L[notice]</WorkspaceNotice>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public WatchedUrlDto Watch { get; set; } = default!;
+    private IReadOnlyList<MappingVersionSummary> versions = [];
+    private bool settings;
+    private bool showChecks;
+    private IReadOnlyList<WatchCheckEntry> checks = [];
+    private bool busy;
+    private bool failed;
+    private int interval;
+    private int? versionId;
+    private string? notice;
+
+    private DateTime? LastSuccess => Sync.UrlConversions.FirstOrDefault(item =>
+        item.MappingTemplateId == Watch.MappingTemplateId && item.InputUrl == Watch.Url)?.ConvertedAt;
+
+    private string FormatTime(DateTime time) => DateTime.SpecifyKind(time, DateTimeKind.Utc).ToLocalTime()
+        .ToString("g", System.Globalization.CultureInfo.GetCultureInfo(L.Culture));
+
+    private Task Run() => Perform(async services =>
+    {
+        if (await Runner.RunNowAsync(Watch.Id))
+        {
+            if (showChecks) checks = await services.GetRequiredService<IWatchCheckStore>().GetRecentAsync(Watch.Id);
+            return true;
+        }
+        notice = "WatchAlreadyRunning";
+        return false;
+    });
+
+    private Task ToggleChecks()
+    {
+        if (showChecks)
+        {
+            showChecks = false;
+            return Task.CompletedTask;
+        }
+
+        return Perform(async services =>
+        {
+            checks = await services.GetRequiredService<IWatchCheckStore>().GetRecentAsync(Watch.Id);
+            showChecks = true;
+            return true;
+        });
+    }
+
+    private Task PauseOrResume() => Perform(async services =>
+    {
+        await services.GetRequiredService<IWatchCheckStore>().SetPausedAsync(Watch.Id, !Watch.IsPaused);
+        await Sync.RefreshWatchedUrls();
+        return true;
+    });
+
+    private Task SaveInterval() => Perform(async services =>
+    {
+        await services.GetRequiredService<IWatchCheckStore>().SetIntervalAsync(Watch.Id, interval);
+        await Sync.RefreshWatchedUrls();
+        return true;
+    });
+
+    private Task ApplyVersion() => Perform(_ => Runner.ChangeVersionAsync(Watch.Id, versionId!.Value));
+
+    private Task ToggleSettings()
+    {
+        if (settings)
+        {
+            settings = false;
+            return Task.CompletedTask;
+        }
+
+        return Perform(async services =>
+        {
+            versions = await services.GetRequiredService<IMappingVersions>().ListAsync(Watch.MappingTemplateId);
+            interval = Watch.IntervalMinutes;
+            versionId = Watch.MappingVersionId;
+            settings = true;
+            return true;
+        });
+    }
+
+    private async Task Perform(Func<IServiceProvider, Task<bool>> action)
+    {
+        if (busy) return;
+        busy = true;
+        notice = null;
+        failed = false;
+        try
+        {
+            using var scope = Scopes.CreateScope();
+            if (!await action(scope.ServiceProvider))
+            {
+                failed = true;
+                notice ??= "WatchActionFailed";
+            }
+        }
+        catch (Exception)
+        {
+            failed = true;
+            notice = "WatchActionFailed";
+        }
+        finally { busy = false; }
+    }
+}

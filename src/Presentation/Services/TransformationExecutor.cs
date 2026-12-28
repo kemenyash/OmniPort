@@ -8,7 +8,7 @@ using BusinessLogic.Mappers;
 using BusinessLogic.Models;
 using Presentation.Services;
 using Presentation.Telemetry;
-using System.Net;
+
 using System.Text;
 using System.Text.Json;
 using System.Xml;
@@ -17,8 +17,9 @@ using Microsoft.Extensions.Logging;
 public class TransformationExecutor : ITransformationExecutionService
 {
     private readonly IOptionsMonitor<UploadLimits> uploadLimitsMonitor;
-    private readonly IImportParserFactory importParserFactory;
+    private readonly TransformationRowMapper rowMapper;
     private readonly ITransformationManager transformationManager;
+    private readonly IRemoteSourceClient remoteSourceClient;
     private readonly IWebHostEnvironment webHostEnvironment;
     private readonly ILogger<TransformationExecutor> logger;
 
@@ -26,12 +27,14 @@ public class TransformationExecutor : ITransformationExecutionService
         IOptionsMonitor<UploadLimits> uploadLimitsMonitor,
         IImportParserFactory importParserFactory,
         ITransformationManager transformationManager,
+        IRemoteSourceClient remoteSourceClient,
         IWebHostEnvironment webHostEnvironment,
         ILogger<TransformationExecutor> logger)
     {
         this.uploadLimitsMonitor = uploadLimitsMonitor;
-        this.importParserFactory = importParserFactory;
+        rowMapper = new TransformationRowMapper(importParserFactory);
         this.transformationManager = transformationManager;
+        this.remoteSourceClient = remoteSourceClient;
         this.webHostEnvironment = webHostEnvironment;
         this.logger = logger;
     }
@@ -45,12 +48,7 @@ public class TransformationExecutor : ITransformationExecutionService
         try
         {
             logger.LogInformation("Starting uploaded file transformation for template {TemplateId}", templateId);
-            var join = await transformationManager.GetImportProfileForJoin(templateId);
-            using var inputStream = await ResolveStream(file, join.ImportSourceType);
-            var mappedRows = await ParseAndMap(inputStream, join.ImportSourceType, join.Profile);
-            var baseFileName = GetBaseNameFromUpload(file) ?? $"template-{templateId}";
-
-            var outputUrl = await SaveTransformed(mappedRows, outputExtension, baseFileName);
+            var outputUrl = await Execute(await PrepareUpload(templateId, file, outputExtension));
             logger.LogInformation(
                 "Uploaded file transformation completed for template {TemplateId}; output {OutputUrl}",
                 templateId,
@@ -65,22 +63,19 @@ public class TransformationExecutor : ITransformationExecutionService
         }
     }
 
-    public async Task<string> TransformFromUrl(int templateId, string url, string outputExtension)
+    public async Task<string> TransformFromUrl(int templateId, string url, string outputExtension,
+        CancellationToken cancellationToken = default)
     {
         using var activity = OmniPortTelemetry.ActivitySource.StartActivity("TransformFromUrl");
         activity?.SetTag("template.id", templateId);
-        activity?.SetTag("url", url);
         activity?.SetTag("output.extension", outputExtension);
 
         try
         {
-            logger.LogInformation("Starting URL transformation for template {TemplateId} from {Url}", templateId, url);
-            var join = await transformationManager.GetImportProfileForJoin(templateId);
-            using var inputStream = await OpenHttpStreamWithCap(url, join.ImportSourceType);
-            var mappedRows = await ParseAndMap(inputStream, join.ImportSourceType, join.Profile);
-            var baseFileName = MakeSafeFileName(new Uri(url).Segments.LastOrDefault() ?? "remote");
-
-            var outputUrl = await SaveTransformed(mappedRows, outputExtension, baseFileName);
+            logger.LogInformation("Starting URL transformation for template {TemplateId}", templateId);
+            var prepared = await PrepareUrl(templateId, url, outputExtension, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var outputUrl = await Execute(prepared);
             logger.LogInformation(
                 "URL transformation completed for template {TemplateId}; output {OutputUrl}",
                 templateId,
@@ -90,11 +85,81 @@ public class TransformationExecutor : ITransformationExecutionService
         }
         catch (Exception exception)
         {
-            logger.LogError(exception, "URL transformation failed for template {TemplateId} from {Url}", templateId, url);
+            logger.LogError("URL transformation failed for template {TemplateId} ({ErrorType})", templateId, exception.GetType().Name);
             throw;
         }
     }
 
+
+    public async Task<PreparedTransformation> PrepareUpload(int templateId, object file, string outputExtension)
+    {
+        var join = await transformationManager.GetImportProfileForJoin(templateId);
+        using var source = await ResolveStream(file, join.ImportSourceType);
+        var fileName = GetBaseNameFromUpload(file) ?? $"template-{templateId}";
+        return await PrepareDraft(source, fileName, new(join.ImportSourceType, join.Profile, outputExtension));
+    }
+
+    public async Task<PreparedTransformation> PrepareUrl(int templateId, string url, string outputExtension,
+        CancellationToken cancellationToken = default)
+    {
+        var join = await transformationManager.GetImportProfileForJoin(templateId);
+        return await PrepareUrl(new(join.ImportSourceType, join.Profile, outputExtension), url, cancellationToken);
+    }
+
+    public async Task<PreparedTransformation> PrepareUrl(TransformationDraft draft, string url,
+        CancellationToken cancellationToken = default)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMinutes(2));
+        using var source = await OpenHttpStreamWithCap(url, draft.SourceFormat, deadline.Token);
+        const string fileName = "remote";
+        return await PrepareDraft(source, fileName, draft, deadline.Token);
+    }
+
+    public async Task<PreparedTransformation> PrepareDraft(Stream source, string baseName, TransformationDraft draft,
+        CancellationToken cancellationToken = default)
+    {
+        var (rows, description) = await rowMapper.MapAsync(source, draft.SourceFormat, draft.Profile,
+            cancellationToken: cancellationToken);
+        return new PreparedTransformation(rows, NormalizeOutputExtension(draft.OutputExtension), baseName, description);
+    }
+
+    public string Preview(PreparedTransformation prepared) =>
+        Serialize(prepared.Rows.Take(10), prepared.OutputExtension);
+
+    public async Task<SourceDescription> AnalyzeUpload(object file, SourceType format, CancellationToken cancellationToken)
+    {
+        using var source = await ResolveStream(file, format);
+        return await rowMapper.AnalyzeAsync(source, format, cancellationToken);
+    }
+
+    public async Task<TransformationSample> ReadSample(object file, SourceType format, CancellationToken cancellationToken)
+    {
+        using var source = await ResolveStream(file, format);
+        return await rowMapper.ReadSampleAsync(source, format, cancellationToken);
+    }
+
+    public PreparedTransformation PrepareSample(TransformationSample sample, string baseName, TransformationDraft draft)
+    {
+        if (sample.Description.Format != draft.SourceFormat)
+        {
+            throw new ArgumentException("The source format differs from the draft.", nameof(draft));
+        }
+        var (rows, source) = TransformationRowMapper.MapRows(sample.Rows, draft.SourceFormat, draft.Profile,
+            CancellationToken.None);
+        return new(rows, NormalizeOutputExtension(draft.OutputExtension), baseName, source);
+    }
+
+    public async Task<SourceDescription> AnalyzeUrl(string url, SourceType format, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMinutes(2));
+        using var source = await OpenHttpStreamWithCap(url, format, deadline.Token);
+        return await rowMapper.AnalyzeAsync(source, format, deadline.Token);
+    }
+
+    public Task<string> Execute(PreparedTransformation prepared) =>
+        SaveTransformed(prepared.Rows, prepared.OutputExtension, prepared.BaseName);
 
     public async Task<string> SaveTransformed(
         IEnumerable<IDictionary<string, object?>> rows,
@@ -106,31 +171,22 @@ public class TransformationExecutor : ITransformationExecutionService
         var exportsDirectoryPath = Path.Combine(webHostEnvironment.WebRootPath ?? "wwwroot", "exports");
         Directory.CreateDirectory(exportsDirectoryPath);
 
-        var outputFileName = $"{MakeSafeFileName(baseFileName)}-{DateTime.UtcNow:yyyyMMddHHmmss}.{safeOutputExtension}";
+        var outputFileName = $"{MakeSafeFileName(baseFileName)}-{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}.{safeOutputExtension}";
         var outputFilePath = Path.Combine(exportsDirectoryPath, outputFileName);
 
-        switch (safeOutputExtension)
-        {
-            case "csv":
-                {
-                    await File.WriteAllTextAsync(outputFilePath, ToCsv(rows), Encoding.UTF8);
-                    break;
-                }
-            case "json":
-                {
-                    await File.WriteAllTextAsync(outputFilePath, ToJson(rows), Encoding.UTF8);
-                    break;
-                }
-            case "xml":
-                {
-                    await File.WriteAllTextAsync(outputFilePath, ToXml(rows), Encoding.UTF8);
-                    break;
-                }
-        }
+        await File.WriteAllTextAsync(outputFilePath, Serialize(rows, safeOutputExtension), Encoding.UTF8);
 
         logger.LogDebug("Saved transformed export {OutputFilePath}", outputFilePath);
         return $"/exports/{outputFileName}";
     }
+
+    private static string Serialize(IEnumerable<IDictionary<string, object?>> rows, string extension) =>
+        extension switch
+        {
+            "csv" => ToCsv(rows),
+            "xml" => ToXml(rows),
+            _ => ToJson(rows)
+        };
 
     private static string NormalizeOutputExtension(string outputExtension)
     {
@@ -142,28 +198,6 @@ public class TransformationExecutor : ITransformationExecutionService
         }
 
         return safeExtension;
-    }
-
-    private async Task<List<IDictionary<string, object?>>> ParseAndMap(
-        Stream stream,
-        SourceType sourceType,
-        ImportProfile importProfile)
-    {
-        var importParser = importParserFactory.Create(sourceType);
-        logger.LogDebug("Parsing input as {SourceType}", sourceType);
-
-        var parsedRows = await importParser.ParseAsync(stream);
-
-        var importMapper = new ImportMapper(importProfile);
-        List<IDictionary<string, object?>> mappedRows = new List<IDictionary<string, object?>>();
-
-        foreach (var parsedRow in parsedRows)
-        {
-            mappedRows.Add(importMapper.MapRow(parsedRow));
-        }
-
-        logger.LogInformation("Parsed and mapped {RowCount} rows for profile {ProfileName}", mappedRows.Count, importProfile.ProfileName);
-        return mappedRows;
     }
 
     private async Task<Stream> ResolveStream(object file, SourceType importSourceType)
@@ -256,43 +290,22 @@ public class TransformationExecutor : ITransformationExecutionService
         var maxAllowedBytes = uploadLimits.GetMaxFor(importSourceType);
         var inMemoryThresholdBytes = uploadLimits.InMemoryThresholdBytes;
 
-        using var socketsHttpHandler = new SocketsHttpHandler
-        {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
-            AllowAutoRedirect = true,
-            MaxAutomaticRedirections = 10,
-            UseCookies = true,
-            CookieContainer = new CookieContainer()
-        };
-
-        using var httpClient = new HttpClient(socketsHttpHandler, disposeHandler: true);
-
-        using var initialRequest = new HttpRequestMessage(HttpMethod.Get, url);
-        initialRequest.Headers.UserAgent.ParseAdd("OmniPort/1.0");
-        initialRequest.Headers.Accept.ParseAdd("*/*");
-
-        using var initialResponse = await httpClient.SendAsync(
-            initialRequest,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken);
+        using var initialResponse = await remoteSourceClient.OpenAsync(new Uri(url), cancellationToken);
 
         initialResponse.EnsureSuccessStatusCode();
-        logger.LogDebug(
-            "Downloaded URL headers for {Url}; status {StatusCode}; content type {ContentType}",
-            url,
-            (int)initialResponse.StatusCode,
-            initialResponse.Content.Headers.ContentType?.MediaType);
+
 
         var responseContentType = initialResponse.Content.Headers.ContentType?.MediaType ?? string.Empty;
 
         await using var initialResponseStream = await initialResponse.Content.ReadAsStreamAsync(cancellationToken);
 
-        var cappedStream = await CopyToCapped(initialResponseStream, maxAllowedBytes, inMemoryThresholdBytes);
+        var cappedStream = await CopyToCapped(initialResponseStream, maxAllowedBytes, inMemoryThresholdBytes, cancellationToken);
         var seekableStream = await EnsureSeekableAtZero(cappedStream);
 
         if (importSourceType == SourceType.Excel && !LooksLikeZip(seekableStream))
         {
-            var htmlHead = await PeekText(seekableStream, 512 * 1024);
+            await using var htmlStream = seekableStream;
+            var htmlHead = await PeekText(seekableStream, 512 * 1024, cancellationToken);
 
             if (IsHtml(responseContentType, htmlHead))
             {
@@ -300,28 +313,19 @@ public class TransformationExecutor : ITransformationExecutionService
 
                 if (TryExtractXlsxHref(htmlHead, baseUri, out var directUri))
                 {
-                    logger.LogInformation("Resolved XLSX link {DirectUri} from HTML page {Url}", directUri, url);
-                    using var fileRequest = new HttpRequestMessage(HttpMethod.Get, directUri);
-                    fileRequest.Headers.UserAgent.ParseAdd("OmniPort/1.0");
-                    fileRequest.Headers.Referrer = baseUri;
-                    fileRequest.Headers.Accept.ParseAdd(
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*");
-
-                    using var fileResponse = await httpClient.SendAsync(
-                        fileRequest,
-                        HttpCompletionOption.ResponseHeadersRead,
-                        cancellationToken);
+                    using var fileResponse = await remoteSourceClient.OpenAsync(directUri, cancellationToken);
 
                     fileResponse.EnsureSuccessStatusCode();
 
                     await using var fileResponseStream = await fileResponse.Content.ReadAsStreamAsync(cancellationToken);
 
-                    var cappedFileStream = await CopyToCapped(fileResponseStream, maxAllowedBytes, inMemoryThresholdBytes);
+                    var cappedFileStream = await CopyToCapped(fileResponseStream, maxAllowedBytes, inMemoryThresholdBytes, cancellationToken);
                     var seekableFileStream = await EnsureSeekableAtZero(cappedFileStream);
 
                     if (!LooksLikeZip(seekableFileStream))
                     {
-                        var responseHeadPreview = await PeekText(seekableFileStream, 1024);
+                        await using var invalidFileStream = seekableFileStream;
+                        var responseHeadPreview = await PeekText(seekableFileStream, 1024, cancellationToken);
                         logger.LogWarning("Direct XLSX link {DirectUri} did not return a valid XLSX/ZIP", directUri);
 
                         throw new InvalidOperationException(
@@ -332,10 +336,7 @@ public class TransformationExecutor : ITransformationExecutionService
                 }
             }
 
-            logger.LogWarning("Remote content from {Url} is not a valid XLSX/ZIP", url);
-            throw new InvalidOperationException(
-                $"Remote content is not a valid XLSX/ZIP. Content-Type: '{responseContentType}'. " +
-                $"Head: {TrimPreview(htmlHead)}");
+            throw new InvalidOperationException("The remote resource is not an XLSX file.");
         }
 
         return seekableStream;
@@ -448,83 +449,46 @@ public class TransformationExecutor : ITransformationExecutionService
         return -1;
     }
 
-    private static string TrimPreview(string text)
+    private static async Task<Stream> CopyToCapped(
+        Stream source, long maxBytes, long inMemoryThresholdBytes, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return "(empty)";
-        }
-
-        var normalized = text.Replace("\r", " ").Replace("\n", " ").Trim();
-
-        if (normalized.Length > 300)
-        {
-            normalized = normalized.Substring(0, 300) + "…";
-        }
-
-        return normalized;
-    }
-
-    private static async Task<Stream> CopyToCapped(Stream source, long maxBytes, long inMemoryThresholdBytes)
-    {
-        var memoryStream = new MemoryStream();
+        Stream destination = new MemoryStream();
         var buffer = new byte[81920];
-        long totalBytesRead = 0;
-
-        while (true)
+        long total = 0;
+        try
         {
-            var bytesRead = await source.ReadAsync(buffer.AsMemory(0, buffer.Length));
-            if (bytesRead <= 0)
+            int count;
+            while ((count = await source.ReadAsync(buffer, cancellationToken)) != 0)
             {
-                break;
-            }
-
-            totalBytesRead += bytesRead;
-
-            if (totalBytesRead > maxBytes)
-            {
-                throw new InvalidOperationException($"The input stream exceeded the limit of {maxBytes} bytes.");
-            }
-
-            if (totalBytesRead <= inMemoryThresholdBytes)
-            {
-                await memoryStream.WriteAsync(buffer.AsMemory(0, bytesRead));
-                continue;
-            }
-
-            var tempFilePath = Path.GetTempFileName();
-
-            await using (var writeStream = new FileStream(
-                tempFilePath,
-                FileMode.Create,
-                FileAccess.Write,
-                FileShare.None,
-                81920,
-                useAsync: true))
-            {
-                memoryStream.Position = 0;
-                await memoryStream.CopyToAsync(writeStream);
-
-                await writeStream.WriteAsync(buffer.AsMemory(0, bytesRead));
-
-                while ((bytesRead = await source.ReadAsync(buffer.AsMemory(0, buffer.Length))) > 0)
+                total += count;
+                if (total > maxBytes)
                 {
-                    totalBytesRead += bytesRead;
-
-                    if (totalBytesRead > maxBytes)
-                    {
-                        throw new InvalidOperationException($"The input stream exceeded the limit of {maxBytes} bytes.");
-                    }
-
-                    await writeStream.WriteAsync(buffer.AsMemory(0, bytesRead));
+                    throw new InvalidOperationException($"The input stream exceeded the limit of {maxBytes} bytes.");
                 }
+
+                if (destination is MemoryStream memory && total > inMemoryThresholdBytes)
+                {
+                    var path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+                    destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
+                        buffer.Length, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+                    using (memory)
+                    {
+                        memory.Position = 0;
+                        await memory.CopyToAsync(destination, cancellationToken);
+                    }
+                }
+
+                await destination.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
             }
 
-            return new FileStream(tempFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: false);
+            destination.Position = 0;
+            return destination;
         }
-
-        memoryStream.Position = 0;
-        return memoryStream;
+        catch
+        {
+            await destination.DisposeAsync();
+            throw;
+        }
     }
 
     private static async Task<Stream> EnsureSeekableAtZero(Stream stream)
@@ -566,7 +530,7 @@ public class TransformationExecutor : ITransformationExecutionService
                magic[3] == 4;
     }
 
-    private static async Task<string> PeekText(Stream stream, int maxBytes)
+    private static async Task<string> PeekText(Stream stream, int maxBytes, CancellationToken cancellationToken)
     {
         if (!stream.CanSeek)
         {
@@ -577,7 +541,7 @@ public class TransformationExecutor : ITransformationExecutionService
         var toRead = (int)Math.Min(maxBytes, stream.Length - stream.Position);
 
         var buffer = new byte[toRead];
-        var bytesRead = await stream.ReadAsync(buffer.AsMemory(0, toRead));
+        var bytesRead = await stream.ReadAsync(buffer.AsMemory(0, toRead), cancellationToken);
 
         stream.Position = position;
 
@@ -644,7 +608,7 @@ public class TransformationExecutor : ITransformationExecutionService
             return string.Empty;
         }
 
-        var headers = rowList.First().Keys.ToList();
+        var headers = rowList.SelectMany(row => row.Keys).Distinct(StringComparer.Ordinal).ToList();
 
         var stringBuilder = new StringBuilder();
         stringBuilder.AppendLine(string.Join(",", headers.Select(EscapeCsvValue)));
@@ -664,7 +628,7 @@ public class TransformationExecutor : ITransformationExecutionService
 
     private static string EscapeCsvValue(object? value)
     {
-        var text = value?.ToString() ?? string.Empty;
+        var text = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
 
         var needsQuotes = text.Contains(',') || text.Contains('"') || text.Contains('\n') || text.Contains('\r');
 

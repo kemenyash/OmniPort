@@ -41,7 +41,7 @@ namespace Presentation.ViewModels.Pages
             this.sync = sync;
             this.schemaInferenceService = schemaInferenceService;
 
-            CurrentTemplate = new TemplateEditForm();
+            CurrentTemplate = new TemplateEditForm { Name = "" };
             Templates = new List<TemplateSummaryDto>();
         }
 
@@ -63,6 +63,7 @@ namespace Presentation.ViewModels.Pages
             EditingTemplateId = null;
             CurrentTemplate = new TemplateEditForm
             {
+                Name = "",
                 SourceType = SourceType.CSV,
                 Fields = new List<TemplateFieldRow>
                 {

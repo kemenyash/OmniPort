@@ -18,16 +18,31 @@ namespace BusinessLogic.Mappers
 
             foreach (FieldMapping mapping in profile.Mappings)
             {
-                if (!sourceRow.TryGetValue(mapping.SourceField, out object? value))
+                if (!FieldPath.TryRead(sourceRow, mapping.SourceField, out object? value))
                 {
                     continue;
                 }
 
-                object? transformed = mapping.CustomTransform != null
-                    ? mapping.CustomTransform(value)
-                    : DataTypeConverter.ConvertToType(value, mapping);
+                object? transformed;
+                try
+                {
+                    transformed = mapping.CustomTransform != null
+                        ? mapping.CustomTransform(value)
+                        : DataTypeConverter.ConvertToType(value, mapping);
+                }
+                catch (FormatException)
+                {
+                    throw new InvalidMappingFieldException(mapping.SourceField);
+                }
 
-                result[mapping.TargetField] = transformed;
+                if (profile.NestedOutput)
+                {
+                    FieldPath.Write(result, mapping.TargetField, transformed);
+                }
+                else
+                {
+                    result[mapping.TargetField] = transformed;
+                }
             }
 
             return result;

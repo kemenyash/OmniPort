@@ -1,0 +1,12 @@
+[
+  {
+    "orderId": "00000",
+    "customer": {
+      "fullName": "Sample Customer",
+      "email": "placeholder@example.test"
+    },
+    "items": [
+      { "sku": "EXAMPLE", "quantity": 1 }
+    ]
+  }
+]

@@ -1,0 +1,184 @@
+@page "/transform/quick"
+@using Microsoft.AspNetCore.Authorization
+@attribute [Authorize]
+@using BusinessLogic.Enums
+@using BusinessLogic.Interfaces
+@using BusinessLogic.Models
+@using BusinessLogic.Mappers
+@inject ITransformationExecutionService Executor
+@inject IAppSyncContext Sync
+@inject IAppLocalizer L
+
+@if (showEditor)
+{
+    <SampleTransformation InitialSource="sample" InitialSourceName="@sourceName" />
+    <button class="mono-button mt-4" @onclick="() => showEditor = false">@L["Back"]</button>
+}
+else
+{
+<h1 class="mono-title">@L["QuickConversion"]</h1>
+<p class="text-sm">@L["QuickFormatsHelp"]</p>
+<label class="mt-4 grid max-w-lg gap-2">
+    @L["UploadFile"]
+    <InputFile id="quick-source" accept=".csv,.json,.xml,.xls,.xlsx" class="mono-button" OnChange="Read" disabled="@busy" />
+</label>
+@if (sample is not null)
+{
+    <label class="mt-3 grid max-w-lg gap-2">
+        @L["ResultSection"]
+        <select id="quick-format" value="@format" @onchange="ChangeFormat" class="mono-button" disabled="@busy">
+            <option value="json">JSON</option>
+            <option value="csv">CSV</option>
+        </select>
+    </label>
+    @if (format == "csv" && ArrayPaths.Length > 0)
+    {
+        <label class="mt-3 grid max-w-lg gap-2">
+            @L["QuickArrayPath"]
+            <select id="quick-array" value="@arrayPath" @onchange="ChangeArray" class="mono-button" disabled="@busy">
+                <option value="">@L["QuickChooseArray"]</option>
+                @foreach (var path in ArrayPaths)
+                {
+                    <option value="@path">@path</option>
+                }
+            </select>
+        </label>
+        <p class="mt-2 text-sm">@L["QuickArrayExplanation"]</p>
+    }
+    @if (format == "csv")
+    {
+        <p class="mt-2 text-sm">@L["QuickFlatCsvExplanation"]</p>
+    }
+}
+@if (error is not null)
+{
+    <WorkspaceNotice IsError="true">@L[error]</WorkspaceNotice>
+}
+@if (sample is not null && error == "QuickNeedsMapping")
+{
+    <button class="mono-button mt-3" @onclick="() => showEditor = true">@L["CreateCompatibleTemplate"]</button>
+}
+@if (snapshot is not null)
+{
+    <h2 class="mt-4 font-medium">@L["PreviewSample"]</h2>
+    <pre id="quick-preview" class="mt-2 overflow-x-auto bg-gray-50 p-3 text-xs">@preview</pre>
+    <button type="button" class="mono-button mono-primary mt-3" disabled="@busy" @onclick="Run">
+        @L["RunTransformation"]
+    </button>
+}
+@if (output is not null)
+{
+    <a class="mt-3 block underline" href="@output" download>@L["OpenLatestResult"]</a>
+}
+}
+
+@code {
+    private TransformationSample? sample;
+    private PreparedTransformation? snapshot;
+    private string? sourceName;
+    private string? preview;
+    private string? output;
+    private string? error;
+    private bool busy;
+    private bool showEditor;
+    private string format = "json";
+    private string arrayPath = "";
+    private string[] ArrayPaths => sample?.Description.Fields.Where(item => item.Type == FieldDataType.Array)
+        .Select(item => item.Path).ToArray() ?? [];
+
+    private async Task Read(InputFileChangeEventArgs args)
+    {
+        if (busy) return;
+        busy = true;
+        sample = null;
+        snapshot = null;
+        preview = null;
+        output = null;
+        error = null;
+        arrayPath = "";
+        try
+        {
+            var file = args.File;
+            var input = Path.GetExtension(file.Name).ToLowerInvariant() switch
+            {
+                ".csv" => SourceType.CSV,
+                ".json" => SourceType.JSON,
+                ".xml" => SourceType.XML,
+                ".xls" or ".xlsx" => SourceType.Excel,
+                _ => SourceType.Unknown
+            };
+            if (input == SourceType.Unknown)
+            {
+                error = "SampleFormatUnsupported";
+                return;
+            }
+
+            var loaded = await Executor.ReadSample(file, input, CancellationToken.None);
+            if (loaded.Rows.Count == 0 || loaded.Description.Fields.Count == 0)
+            {
+                error = "SampleReadFailed";
+                return;
+            }
+
+            sourceName = file.Name;
+            sample = loaded;
+            BuildPreview();
+        }
+        catch (Exception)
+        {
+            snapshot = null;
+            error = "SampleReadFailed";
+        }
+        finally { busy = false; }
+    }
+
+    private void ChangeFormat(ChangeEventArgs args)
+    {
+        format = args.Value?.ToString() == "csv" ? "csv" : "json";
+        arrayPath = "";
+        BuildPreview();
+    }
+
+    private void ChangeArray(ChangeEventArgs args)
+    {
+        arrayPath = args.Value?.ToString() ?? "";
+        BuildPreview();
+    }
+
+    private void BuildPreview()
+    {
+        snapshot = null;
+        preview = null;
+        output = null;
+        error = null;
+        if (sample is null || (format == "csv" && ArrayPaths.Length > 0 && arrayPath.Length == 0)) return;
+        try
+        {
+            var rows = format == "csv" ? QuickTableProjection.ToCsvRows(sample,
+                arrayPath.Length == 0 ? null : arrayPath) : sample.Rows;
+            if (rows.Count == 0) { error = "NoEntries"; return; }
+            snapshot = new PreparedTransformation(rows, format, Path.GetFileNameWithoutExtension(sourceName) ?? "quick",
+                sample.Description);
+            preview = Executor.Preview(snapshot);
+        }
+        catch (InvalidOperationException)
+        {
+            error = "QuickNeedsMapping";
+        }
+    }
+
+    private async Task Run()
+    {
+        if (busy || snapshot is null) return;
+        busy = true;
+        error = null;
+        try
+        {
+            var link = await Executor.Execute(snapshot);
+            await Sync.AddFileConversion(new(0, DateTime.UtcNow, sourceName!, link, null, ""));
+            output = link;
+        }
+        catch (Exception) { error = "ConversionError"; }
+        finally { busy = false; }
+    }
+}

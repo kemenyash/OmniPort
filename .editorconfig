@@ -1,0 +1,5 @@
+root = true
+
+[*.cs]
+dotnet_diagnostic.IDE0005.severity = warning
+csharp_style_prefer_primary_constructors = false

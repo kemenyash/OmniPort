@@ -23,7 +23,8 @@ namespace BusinessLogic.Records
         string Name,
         int SourceTemplateId,
         int TargetTemplateId,
-        IReadOnlyList<MappingEntryDto> Mappings
+        IReadOnlyList<MappingEntryDto> Mappings,
+        bool NestedOutput = false
     );
 
     public record AddWatchedUrlDto(
